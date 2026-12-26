@@ -16,7 +16,10 @@ _ecology_lock = threading.Lock()
 
 
 def _ecology_auto_update() -> None:
-    """Обновляет данные экологии и прогноза если TTL истёк."""
+    """Обновляет данные экологии и прогноза если TTL истёк в LIVE."""
+    from ..runtime import automatic_refresh_enabled
+    if not automatic_refresh_enabled():
+        return
     try:
         from ..ecology_cache import (
             is_ecology_stale, upsert_stations, upsert_measurements,
@@ -88,7 +91,7 @@ def get_ecology_status(
     """
     Возвращает текущий снимок качества воздуха и погоды по всем районам (или одному).
 
-    Данные обновляются автоматически если TTL (15 мин) истёк.
+    В LIVE данные обновляются автоматически, если TTL истёк. В DEMO используются накопленные данные.
 
     ### Поля каждой записи
 
@@ -454,8 +457,8 @@ def post_ecology_update() -> dict:
     """
     Принудительно загружает актуальные данные с Open-Meteo (и CityAir если настроен ключ).
 
-    В штатном режиме обновление происходит автоматически при каждом запросе к `/ecology/*`
-    и `/ask` (тема `ecology`) если TTL (15 мин) истёк.
+    В LIVE обновление также происходит при запросах к `/ecology/*` и `/ask` (тема `ecology`),
+    если TTL истёк. В DEMO этот POST явно актуализирует накопленный кэш.
 
     ### Что происходит
 
@@ -463,17 +466,22 @@ def post_ecology_update() -> dict:
     2. Запрос к [Open-Meteo Forecast API](https://api.open-meteo.com) — температура, ветер, давление
     3. Опционально: запрос к CityAir API (если задан `CITYAIR_API_KEY` в `.env`)
     4. Upsert в DuckDB таблицы `fact_measurements` по всем 10 районам
+    5. Загрузка 7-дневного прогноза и сохранение его выпуска в `eco_forecast_issues`
 
     > CityAir обогащает данные Open-Meteo если API-ключ задан в переменной `CITYAIR_API_KEY`.
     """
-    from ..ecology_fetcher import fetch_all_ecology
-    from ..ecology_cache import upsert_stations, upsert_measurements, get_ecology_meta
+    from ..ecology_fetcher import fetch_all_ecology, fetch_all_forecast
+    from ..ecology_cache import (
+        upsert_stations, upsert_measurements, upsert_forecast, get_ecology_meta,
+    )
 
     try:
         with _ecology_lock:
             upsert_stations()
             records = fetch_all_ecology()
             count = upsert_measurements(records)
+            forecast_records = fetch_all_forecast()
+            forecast_count = upsert_forecast(forecast_records)
     except Exception as exc:
         log.error("ecology/update failed: %s", exc, exc_info=True)
         raise HTTPException(status_code=500, detail=f"Ошибка обновления экологии: {exc}")
@@ -483,6 +491,8 @@ def post_ecology_update() -> dict:
     return {
         "success": count > 0,
         "records_loaded": count,
+        "forecast_success": forecast_count > 0,
+        "forecast_records_loaded": forecast_count,
         "districts_covered": meta.get("districts_covered", 0),
         "last_updated": meta.get("last_updated", ""),
         "source": "open-meteo+cityair" if has_cityair else "open-meteo",

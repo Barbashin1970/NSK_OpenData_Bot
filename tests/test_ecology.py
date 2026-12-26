@@ -422,12 +422,23 @@ def test_api_ecology_update_ok(api_client, monkeypatch):
         ]
 
     monkeypatch.setattr(ecology_fetcher, "fetch_all_ecology", mock_fetch)
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(ecology_fetcher, "fetch_all_forecast", lambda: [{
+        "id": f"{s['station_id']}_{now.date().isoformat()}",
+        "station_id": s["station_id"], "district": s["district"],
+        "forecast_date": now.date().isoformat(), "temp_max": 1.0,
+        "temp_min": -2.0, "wind_max": 3.0, "precipitation": 0.0,
+        "snowfall_cm": 0.0, "rain_mm": 0.0, "weathercode": 0,
+        "fetched_at": now.isoformat(),
+    } for s in NSK_ECOLOGY_STATIONS])
 
     resp = api_client.post("/ecology/update")
     assert resp.status_code == 200
     data = resp.json()
     assert data["success"] is True
     assert data["records_loaded"] == 11
+    assert data["forecast_records_loaded"] == 11
+    assert data["forecast_success"] is True
     assert data["districts_covered"] == 11
 
 

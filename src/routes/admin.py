@@ -198,7 +198,9 @@ def city_config_endpoint():
             "desc": _district_short_label(parent) + " р-н",
         })
 
+    from ..runtime import app_mode
     return {
+        "app_mode":   app_mode(),
         "city_id":    get_city_id(),
         "city_name":  get_city_name(),
         "city_name_genitive": get_city_name("genitive"),

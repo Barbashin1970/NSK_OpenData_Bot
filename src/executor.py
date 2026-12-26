@@ -482,7 +482,7 @@ def execute_construction(plan: Plan) -> dict[str, Any]:
 def _enrich_metro_coords(stations: list[dict]) -> list[dict]:
     """Обогащает координаты станций из geocode_cache (только кеш, без live API-вызовов).
 
-    Точные 2GIS-координаты кешируются фоновым заданием при старте сервера
+    Точные 2GIS-координаты кешируются фоновым заданием при старте LIVE-сервера
     (_geocode_metro_bg). Если кеш пуст — возвращает статические координаты.
     """
     try:
@@ -504,7 +504,7 @@ def _enrich_metro_coords(stations: list[dict]) -> list[dict]:
 def _geocode_metro_bg() -> None:
     """Геокодирует все 13 станций метро и сохраняет результат в geocode_cache.
 
-    Вызывается в фоновом потоке при старте сервера.
+    Вызывается в фоновом потоке при старте LIVE-сервера.
     Делает live-запросы к 2GIS API; при отсутствии ключа — пропускает.
     """
     try:

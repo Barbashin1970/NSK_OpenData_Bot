@@ -5,7 +5,10 @@
 """
 
 import logging
+import os
 import threading
+import time
+from pathlib import Path
 from typing import Any
 
 import duckdb
@@ -15,57 +18,132 @@ from .fetcher import load_meta, save_meta
 
 log = logging.getLogger(__name__)
 
-# Одно корневое соединение на файл БД, дальше — курсоры.
-#
-# DuckDB запрещает открывать один файл несколькими соединениями внутри одного
-# процесса: второй duckdb.connect() к тому же пути падает с
-#   Binder Error: Unique file handle conflict: Cannot attach "cache" —
-#   the database file ... is already attached by database "cache"
-# Страница шлёт запросы пачками (Promise.all), FastAPI выполняет sync-роуты в
-# threadpool — и часть из них разбивалась об этот конфликт. Роуты глушили
-# исключение и отдавали 200 с пустым списком, поэтому наружу это выглядело не
-# как ошибка, а как «данных нет»: пустой рейтинг, пропавшие фильтры, график
-# целиком из «чистых» дней.
-#
-# cursor() создаёт независимый дескриптор к уже открытой БД: у него свои
-# транзакции, close() закрывает только курсор, и параллельные запросы больше
-# не конфликтуют. Ключ — путь к файлу, поэтому переключение города через
-# /studio по-прежнему работает без перезапуска.
+# Курсоры одного корня не конфликтуют по файловым дескрипторам DuckDB.
+# Неактивные корни вытесняются по LRU, чтобы обход городов не удерживал все БД.
 _ROOT_CONNS: dict[str, duckdb.DuckDBPyConnection] = {}
+_ROOT_ACTIVE: dict[str, int] = {}
+_ROOT_LAST_USED: dict[str, float] = {}
 _ROOT_LOCK = threading.Lock()
 
 
-def _get_conn(db_path: str | None = None) -> duckdb.DuckDBPyConnection:
-    """Курсор к БД города (или к произвольному файлу, если задан db_path).
+def _positive_int_env(name: str, default: int) -> int:
+    value = int(os.environ.get(name, str(default)))
+    if value < 1:
+        raise ValueError(f"{name} должен быть положительным целым")
+    return value
 
-    Путь по умолчанию: data/cities/{city_id}/cache.db — каждый город изолирован.
-    Вызывающий код закрывает курсор как обычное соединение; корневое
-    соединение живёт до конца процесса.
 
-    ВАЖНО: любой доступ к DuckDB в проекте должен идти через эту функцию.
-    Прямой duckdb.connect() к файлу, уже открытому здесь, падает с
-    «Unique file handle conflict» — а поскольку такие вызовы обычно обёрнуты
-    в try/except, ошибка превращается в тихо пустой результат: метаданные
-    темы не читаются, и она вечно показывается устаревшей.
+def _connect(path: str) -> duckdb.DuckDBPyConnection:
+    root = duckdb.connect(path)
+    memory_mb = _positive_int_env("DUCKDB_MEMORY_LIMIT_MB", 128)
+    threads = _positive_int_env("DUCKDB_THREADS", 1)
+    root.execute(f"SET memory_limit='{memory_mb}MB'")
+    root.execute(f"SET threads={threads}")
+    return root
+
+
+def _evict_idle_locked() -> None:
+    limit = _positive_int_env("DUCKDB_MAX_ROOTS", 2)
+    while len(_ROOT_CONNS) > limit:
+        idle = [path for path in _ROOT_CONNS if _ROOT_ACTIVE.get(path, 0) == 0]
+        if not idle:
+            return
+        path = min(idle, key=lambda item: _ROOT_LAST_USED.get(item, 0))
+        root = _ROOT_CONNS.pop(path)
+        _ROOT_ACTIVE.pop(path, None)
+        _ROOT_LAST_USED.pop(path, None)
+        try:
+            root.close()
+        except Exception as exc:
+            log.warning("DuckDB: ошибка закрытия %s: %s", path, exc)
+
+
+class _TrackedCursor:
+    def __init__(self, cursor: duckdb.DuckDBPyConnection, path: str) -> None:
+        self._cursor = cursor
+        self._path = path
+        self._closed = False
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._cursor, name)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._cursor.close()
+        finally:
+            with _ROOT_LOCK:
+                if self._path in _ROOT_ACTIVE:
+                    _ROOT_ACTIVE[self._path] = max(0, _ROOT_ACTIVE[self._path] - 1)
+                    _ROOT_LAST_USED[self._path] = time.monotonic()
+                _evict_idle_locked()
+
+    def __enter__(self) -> "_TrackedCursor":
+        return self
+
+    def __exit__(self, *_args) -> None:
+        self.close()
+
+
+def _get_conn(db_path: str | Path | None = None) -> _TrackedCursor:
+    """Возвращает отслеживаемый курсор к изолированной БД города.
+
+    Вызывающий код закрывает курсор. Корневое соединение переиспользуется,
+    пока не будет вытеснено из ограниченного пула после закрытия курсоров.
     """
     if db_path is None:
         from .city_config import get_db_path
         db_path = get_db_path()
-    path = str(db_path)
+    path = str(Path(db_path).resolve())
 
     with _ROOT_LOCK:
         root = _ROOT_CONNS.get(path)
-        if root is None:
-            root = duckdb.connect(path)
-            _ROOT_CONNS[path] = root
         try:
-            return root.cursor()
-        except Exception as e:
-            # Корневое соединение могло быть закрыто извне — переоткрываем
-            log.warning("DuckDB: пересоздаю соединение к %s (%s)", path, e)
-            root = duckdb.connect(path)
+            cursor = root.cursor() if root is not None else None
+        except Exception as exc:
+            log.warning("DuckDB: пересоздаю соединение к %s (%s)", path, exc)
+            _ROOT_CONNS.pop(path, None)
+            _ROOT_ACTIVE.pop(path, None)
+            _ROOT_LAST_USED.pop(path, None)
+            root = None
+            cursor = None
+        if root is None:
+            root = _connect(path)
             _ROOT_CONNS[path] = root
-            return root.cursor()
+            _ROOT_ACTIVE[path] = 0
+            cursor = root.cursor()
+        _ROOT_ACTIVE[path] += 1
+        _ROOT_LAST_USED[path] = time.monotonic()
+        _evict_idle_locked()
+        return _TrackedCursor(cursor, path)
+
+
+def close_all_connections() -> int:
+    """Закрывает неактивные корни и возвращает их число."""
+    with _ROOT_LOCK:
+        before = len(_ROOT_CONNS)
+        for path in list(_ROOT_CONNS):
+            if _ROOT_ACTIVE.get(path, 0):
+                continue
+            root = _ROOT_CONNS.pop(path)
+            _ROOT_ACTIVE.pop(path, None)
+            _ROOT_LAST_USED.pop(path, None)
+            try:
+                root.close()
+            except Exception as exc:
+                log.warning("DuckDB: ошибка закрытия %s: %s", path, exc)
+        return before - len(_ROOT_CONNS)
+
+
+def connection_stats() -> dict[str, int]:
+    with _ROOT_LOCK:
+        return {
+            "root_connections": len(_ROOT_CONNS),
+            "active_cursors": sum(_ROOT_ACTIVE.values()),
+            "max_root_connections": _positive_int_env("DUCKDB_MAX_ROOTS", 2),
+        }
 
 
 def table_name(topic: str) -> str:
