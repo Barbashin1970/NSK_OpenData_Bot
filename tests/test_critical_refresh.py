@@ -150,3 +150,36 @@ def test_live_loop_reuses_critical_operation(monkeypatch):
 
     asyncio.run(run())
     assert calls == [1]
+
+
+def test_openmeteo_mirror_used_after_primary_failure(monkeypatch):
+    import src.ecology_fetcher as fetcher
+    monkeypatch.setattr(fetcher, "_WEATHER_MIRROR_UNTIL", 0.0)
+    calls = []
+
+    def fake_get(url, _params, timeout=0):
+        calls.append(url)
+        if url == fetcher._OPENMETEO_WEATHER_URL:
+            return None
+        return {"daily": {"time": ["2026-12-27"]}}
+
+    monkeypatch.setattr(fetcher, "_get_with_retry", fake_get)
+    assert fetcher._get_weather_with_mirror({})["daily"]["time"] == ["2026-12-27"]
+    assert calls == [fetcher._OPENMETEO_WEATHER_URL, fetcher._OPENMETEO_WEATHER_MIRROR_URL]
+    calls.clear()
+    assert fetcher._get_weather_with_mirror({})["daily"]["time"] == ["2026-12-27"]
+    assert calls == [fetcher._OPENMETEO_WEATHER_MIRROR_URL]
+
+
+def test_openmeteo_primary_success_does_not_call_mirror(monkeypatch):
+    import src.ecology_fetcher as fetcher
+    monkeypatch.setattr(fetcher, "_WEATHER_MIRROR_UNTIL", 0.0)
+    calls = []
+
+    def fake_get(url, _params, timeout=0):
+        calls.append(url)
+        return {"current": {"temperature_2m": -2.0}}
+
+    monkeypatch.setattr(fetcher, "_get_with_retry", fake_get)
+    assert fetcher._get_weather_with_mirror({})["current"]["temperature_2m"] == -2.0
+    assert calls == [fetcher._OPENMETEO_WEATHER_URL]

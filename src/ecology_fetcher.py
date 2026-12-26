@@ -43,6 +43,8 @@ if not log.handlers:
 # ── Open-Meteo URLs (публичное API без ключа) ─────────────────────────────────
 _OPENMETEO_AQ_URL     = "https://air-quality-api.open-meteo.com/v1/air-quality"
 _OPENMETEO_WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
+_OPENMETEO_WEATHER_MIRROR_URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
+_WEATHER_MIRROR_UNTIL = 0.0
 
 # Стандарт ВОЗ: PM2.5 > 15 мкг/м³ (среднесуточный) / > 35 мкг/м³ (24 ч WHO AQI alert)
 PM25_WHO_THRESHOLD = 35.0
@@ -77,6 +79,26 @@ def _get_with_retry(url: str, params: dict, timeout: int = SCRAPER_TIMEOUT) -> d
     return None
 
 
+def _get_weather_with_mirror(params: dict, timeout: int = SCRAPER_TIMEOUT) -> dict | None:
+    """Основной прогнозный хост, при сбое — официальное зеркало на следующий час."""
+    global _WEATHER_MIRROR_UNTIL
+    now = time.monotonic()
+    if now < _WEATHER_MIRROR_UNTIL:
+        urls = (_OPENMETEO_WEATHER_MIRROR_URL,)
+    else:
+        urls = (_OPENMETEO_WEATHER_URL, _OPENMETEO_WEATHER_MIRROR_URL)
+    for url in urls:
+        data = _get_with_retry(url, params, timeout=timeout)
+        if data:
+            if url == _OPENMETEO_WEATHER_URL:
+                _WEATHER_MIRROR_UNTIL = 0.0
+            return data
+        if url == _OPENMETEO_WEATHER_URL:
+            _WEATHER_MIRROR_UNTIL = now + 3600.0
+            log.warning("Open-Meteo weather: основной хост недоступен — час используем зеркало")
+    return None
+
+
 def _fetch_openmeteo_air_quality(station: dict) -> dict | None:
     """Запрашивает PM2.5, PM10, AQI с Open-Meteo Air Quality API."""
     data = _get_with_retry(_OPENMETEO_AQ_URL, {
@@ -104,7 +126,7 @@ def _fetch_openmeteo_weather(station: dict) -> dict | None:
     (бывает после полудня UTC при определённых условиях), берём последний
     непустой час из hourly как fallback. Это устраняет потерю метео ~70%.
     """
-    data = _get_with_retry(_OPENMETEO_WEATHER_URL, {
+    data = _get_weather_with_mirror({
         "latitude":        station["latitude"],
         "longitude":       station["longitude"],
         "current":         "temperature_2m,wind_speed_10m,wind_direction_10m,relative_humidity_2m,surface_pressure",
@@ -192,7 +214,7 @@ def _fetch_openmeteo_forecast(station: dict) -> list[dict] | None:
     Возвращает список из ≤7 записей (один на день) или None при ошибке.
     Поля: forecast_date, temp_max, temp_min, wind_max, precipitation, weathercode.
     """
-    data = _get_with_retry(_OPENMETEO_WEATHER_URL, {
+    data = _get_weather_with_mirror({
         "latitude":        station["latitude"],
         "longitude":       station["longitude"],
         "daily":           "temperature_2m_max,temperature_2m_min,wind_speed_10m_max,"
