@@ -1,11 +1,12 @@
 """Тихое обновление данных без CLI-рендера.
 
-Используется тремя механизмами:
+В LIVE используется тремя механизмами:
   1. Lazy fallback в api.py — когда пользователь запросил тему, которой нет в БД.
   2. Background preloader — стартует через 15 сек после запуска, грузит все темы
      поочерёдно с паузами, чтобы не нагружать сервер и не мешать health check.
   3. Multi-city updater — фоново обновляет экологию, медицину и камеры для ВСЕХ
      городов (не только активного), чтобы данные были готовы при переключении.
+В DEMO lazy fallback и фоновые механизмы отключены; явные POST …/update доступны.
 """
 
 import asyncio
@@ -94,13 +95,11 @@ def refresh_topic(topic: str, force: bool = False) -> int:
 
 
 def ensure_fresh(topic: str) -> bool:
-    """Гарантирует наличие данных для темы. Блокирует до завершения загрузки.
+    """В LIVE гарантирует наличие данных; в DEMO только проверяет кэш."""
+    from .runtime import automatic_refresh_enabled
 
-    Безопасно вызывать на каждый запрос: если данные свежие — мгновенно (только
-    чтение meta.json + проверка DuckDB information_schema).
-
-    Возвращает True если данные доступны после вызова.
-    """
+    if not automatic_refresh_enabled():
+        return table_exists(topic)
     if table_exists(topic) and not is_stale(topic):
         return True  # быстрый путь: данные есть, TTL не истёк
 
@@ -120,7 +119,7 @@ def ensure_fresh(topic: str) -> bool:
 async def preload_all_async(delay_start: float = 15.0) -> None:
     """Фоновый preloader: стартует после задержки, грузит темы одну за одной.
 
-    Запускать через asyncio.create_task() при старте API-сервера.
+    Запускается через отслеживаемую asyncio-задачу при старте LIVE API-сервера.
     Не трогает темы с актуальными данными (TTL не истёк).
     """
     await asyncio.sleep(delay_start)
@@ -158,7 +157,7 @@ _REFRESH_INTERVAL_HOURS = 12
 async def periodic_refresh_loop(interval_hours: float = _REFRESH_INTERVAL_HOURS) -> None:
     """Бесконечный цикл: каждые interval_hours обновляет устаревшие CSV-темы.
 
-    Запускать через asyncio.create_task() при старте API-сервера.
+    Запускается через отслеживаемую asyncio-задачу при старте LIVE API-сервера.
     Первая итерация начинается через interval_hours после preloader'а.
     """
     interval_sec = interval_hours * 3600
@@ -194,53 +193,18 @@ async def critical_data_refresh_loop(
     interval_minutes: float = _CRITICAL_REFRESH_MINUTES,
     initial_delay: float = 60.0,
 ) -> None:
-    """Фоновый цикл: обновляет экологию и ЖКХ для АКТИВНОГО города.
-
-    Запускается через 60 сек после старта, повторяется каждые 25 мин.
-    Данные копятся в DuckDB (fact_measurements, power_outages, daily archives)
-    для последующей предиктивной аналитики.
-    """
+    """В LIVE каждые 25 минут вызывает ту же одноразовую операцию, что и кнопка."""
     await asyncio.sleep(initial_delay)
     interval_sec = interval_minutes * 60
     log.info("critical_data_refresh_loop: старт (интервал %d мин)", interval_minutes)
 
+    from .critical_refresh import refresh_critical_data
     while True:
-        # ── Экология ──────────────────────────────────────────────────────
-        try:
-            from .ecology_cache import (
-                is_ecology_stale, upsert_stations, upsert_measurements,
-                is_forecast_stale, upsert_forecast,
-            )
-            from .ecology_fetcher import fetch_all_ecology, fetch_all_forecast
-
-            if is_ecology_stale():
-                upsert_stations()
-                data = await asyncio.to_thread(fetch_all_ecology)
-                upsert_measurements(data)
-                log.info("critical_refresh: экология обновлена (%d записей)", len(data))
-
-            if is_forecast_stale():
-                fc = await asyncio.to_thread(fetch_all_forecast)
-                upsert_forecast(fc)
-                log.info("critical_refresh: прогноз обновлён")
-        except Exception as e:
-            log.warning("critical_refresh: ошибка экологии — %s", e)
-
-        # ── ЖКХ отключения ────────────────────────────────────────────────
-        try:
-            from .power_cache import is_power_stale, upsert_outages
-            from .city_config import get_feature
-
-            power_url = get_feature("power_outages_url")
-            if power_url and is_power_stale():
-                from .power_scraper import fetch_all_outages
-                outages = await asyncio.to_thread(fetch_all_outages)
-                if outages:
-                    upsert_outages(outages)
-                    log.info("critical_refresh: ЖКХ обновлено (%d записей)", len(outages))
-        except Exception as e:
-            log.warning("critical_refresh: ошибка ЖКХ — %s", e)
-
+        result = await asyncio.to_thread(refresh_critical_data)
+        if result.get("status") == "already_running":
+            log.info("critical_refresh: обновление уже выполняется")
+        else:
+            log.info("critical_refresh: завершено, success=%s", result.get("success"))
         await asyncio.sleep(interval_sec)
 
 

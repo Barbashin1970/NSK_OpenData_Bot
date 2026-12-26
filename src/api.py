@@ -35,6 +35,16 @@ from .city_config import (
 
 _STATIC = Path(__file__).parent / "static"
 _API_KEYS_FILE = Path(__file__).parent.parent / "data" / "api_keys.json"
+_BACKGROUND_TASKS: set = set()
+
+
+def _track_background_task(coro, name: str):
+    import asyncio
+
+    task = asyncio.create_task(coro, name=name)
+    _BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_TASKS.discard)
+    return task
 
 
 def _load_api_keys() -> dict:
@@ -343,8 +353,12 @@ def _seed_ecology_history() -> None:
 
 @app.on_event("startup")
 async def _geocode_metro_stations() -> None:
-    """Фоновое геокодирование станций метро через 2GIS при старте."""
+    """Фоновое геокодирование станций метро через 2GIS при старте LIVE."""
     import asyncio
+    from .runtime import automatic_refresh_enabled
+
+    if not automatic_refresh_enabled():
+        return
 
     async def _run():
         await asyncio.sleep(5)
@@ -356,13 +370,17 @@ async def _geocode_metro_stations() -> None:
         except Exception as e:
             logging.getLogger(__name__).warning(f"metro geocoding startup: {e}")
 
-    asyncio.create_task(_run())
+    _track_background_task(_run(), "startup-geocode-metro")
 
 
 @app.on_event("startup")
 async def _preload_medical() -> None:
-    """Фоновая предзагрузка медучреждений (OSM) при старте."""
+    """Фоновая предзагрузка медучреждений (OSM) при старте LIVE."""
     import asyncio
+    from .runtime import automatic_refresh_enabled
+
+    if not automatic_refresh_enabled():
+        return
 
     async def _run():
         await asyncio.sleep(30)
@@ -377,7 +395,7 @@ async def _preload_medical() -> None:
         except Exception as e:
             logging.getLogger(__name__).warning("medical preload startup: %s", e)
 
-    asyncio.create_task(_run())
+    _track_background_task(_run(), "startup-preload-medical")
 
 
 @app.on_event("startup")
@@ -406,23 +424,44 @@ async def _seed_task_space() -> None:
 
 @app.on_event("startup")
 async def _start_background_preloader() -> None:
-    """Фоновая загрузка всех тем opendata после старта сервера."""
-    import asyncio
+    """Запускает существующие регламенты в LIVE; DEMO оставляет HTTP без них."""
+    from .runtime import automatic_refresh_enabled
+
+    if not automatic_refresh_enabled():
+        log.info("APP_MODE=DEMO: фоновые обновления отключены")
+        return
+
     from .updater import (
         preload_all_async, periodic_refresh_loop,
         multi_city_refresh_loop, critical_data_refresh_loop,
     )
-    asyncio.create_task(preload_all_async(delay_start=15.0))
-    asyncio.create_task(periodic_refresh_loop())
-    # Проактивный сбор экологии + ЖКХ для активного города (каждые 25 мин)
-    asyncio.create_task(critical_data_refresh_loop(interval_minutes=25, initial_delay=60.0))
-    # Мульти-город: обновляет экологию/медицину/камеры для ВСЕХ городов
-    # Стартует через 2 мин, повторяется каждый час (накопление экоданных)
-    asyncio.create_task(multi_city_refresh_loop(interval_hours=1, initial_delay=120.0))
-    # Демо-копия на GitHub Pages: расписание GitHub ненадёжно — сервер сам раз в час
-    # запускает её обновление (нужен GITHUB_PAGES_TOKEN; без него цикл молчит)
+    _track_background_task(preload_all_async(delay_start=15.0), "preload")
+    _track_background_task(periodic_refresh_loop(), "periodic-refresh")
+    _track_background_task(
+        critical_data_refresh_loop(interval_minutes=25, initial_delay=60.0),
+        "critical-refresh",
+    )
+    _track_background_task(
+        multi_city_refresh_loop(interval_hours=1, initial_delay=120.0),
+        "multi-city-refresh",
+    )
     from .pages_dispatch import pages_dispatch_loop
-    asyncio.create_task(pages_dispatch_loop())
+    _track_background_task(pages_dispatch_loop(), "pages-dispatch")
+
+
+@app.on_event("shutdown")
+async def _stop_background_tasks() -> None:
+    import asyncio
+
+    tasks = list(_BACKGROUND_TASKS)
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    _BACKGROUND_TASKS.clear()
+
+    from .cache import close_all_connections
+    close_all_connections()
 
 
 # ── Кастомный Swagger UI ─────────────────────────────────────────────────────
@@ -958,8 +997,14 @@ def api_version():
 
     Коммит — переменная Railway RAILWAY_GIT_COMMIT_SHA (вне Railway — None). По нему сборка
     демо Pages ждёт, пока Railway выкатит тот же коммит, что и пуш (docs/PAGES-DEMO-RAZBOR.md, Р-19).
+    `app_mode` подтверждает фактический режим LIVE/DEMO после деплоя.
     """
-    return {"version": __version__, "commit": os.environ.get("RAILWAY_GIT_COMMIT_SHA") or None}
+    from .runtime import app_mode
+    return {
+        "version": __version__,
+        "commit": os.environ.get("RAILWAY_GIT_COMMIT_SHA") or None,
+        "app_mode": app_mode(),
+    }
 
 
 @app.get("/presentation", response_class=HTMLResponse, include_in_schema=False)

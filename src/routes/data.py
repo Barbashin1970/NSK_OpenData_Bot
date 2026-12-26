@@ -425,7 +425,7 @@ def get_ask(
 
     - Если тема не определена → поле `error` + список `available_topics`
     - Если данные не загружены → `error` с инструкцией запустить `POST /update`
-    - Запросы об отключениях ЖКХ автоматически обновляют кэш если TTL > 30 мин
+    - В LIVE запросы об отключениях ЖКХ автоматически обновляют кэш при истёкшем TTL; в DEMO читают накопленный кэш
     """
     route_result = best_topic(q)
 
@@ -574,12 +574,14 @@ def get_ask(
         )
         from ..ecology_fetcher import fetch_all_ecology, fetch_all_forecast
 
-        if is_ecology_stale():
-            upsert_stations()
-            upsert_measurements(fetch_all_ecology())
+        from ..runtime import automatic_refresh_enabled
+        if automatic_refresh_enabled():
+            if is_ecology_stale():
+                upsert_stations()
+                upsert_measurements(fetch_all_ecology())
 
-        if is_forecast_stale():
-            upsert_forecast(fetch_all_forecast())
+            if is_forecast_stale():
+                upsert_forecast(fetch_all_forecast())
 
         result = execute_ecology(plan)
         meta = get_ecology_meta()
@@ -608,7 +610,8 @@ def get_ask(
         from ..power_cache import is_power_stale, get_power_meta, upsert_outages
         from ..power_scraper import fetch_all_outages
 
-        if is_power_stale():
+        from ..runtime import automatic_refresh_enabled
+        if automatic_refresh_enabled() and is_power_stale():
             try:
                 upsert_outages(fetch_all_outages())
             except Exception as e:
@@ -1224,7 +1227,8 @@ def get_power_history(
         get_power_meta,
     )
     # Auto-update if stale (с мьютексом — только один поток обновляет)
-    if is_power_stale() and _power_update_lock.acquire(blocking=False):
+    from ..runtime import automatic_refresh_enabled
+    if automatic_refresh_enabled() and is_power_stale() and _power_update_lock.acquire(blocking=False):
         try:
             from ..power_scraper import fetch_all_outages
             upsert_outages(fetch_all_outages())
@@ -1307,7 +1311,8 @@ def get_power_efficiency(
     - Высокая нагрузка (домов×часов) = штраф
     """
     from ..power_cache import query_power_efficiency, is_power_stale, upsert_outages
-    if is_power_stale() and _power_update_lock.acquire(blocking=False):
+    from ..runtime import automatic_refresh_enabled
+    if automatic_refresh_enabled() and is_power_stale() and _power_update_lock.acquire(blocking=False):
         try:
             from ..power_scraper import fetch_all_outages
             upsert_outages(fetch_all_outages())
@@ -1350,6 +1355,20 @@ def get_power_efficiency(
 
 
 @router.post(
+    "/critical/update",
+    tags=["Управление"],
+    summary="Обновить ЖКХ, текущую экологию и прогноз погоды",
+    response_description="Результат по каждому критическому источнику и время выполнения",
+)
+def post_critical_update(
+    force: bool = Query(False, description="Игнорировать TTL и загрузить все критические источники"),
+) -> dict:
+    """Синхронно выполняет один сбор и завершается, не оставляя фоновую задачу."""
+    from ..critical_refresh import refresh_critical_data
+    return refresh_critical_data(force=force)
+
+
+@router.post(
     "/power/update",
     tags=["Управление"],
     summary="Обновить данные об отключениях ЖКХ",
@@ -1359,8 +1378,8 @@ def post_power_update() -> dict:
     """
     Принудительно загружает актуальные данные об отключениях ЖКХ.
 
-    В штатном режиме обновление происходит автоматически при запросах через `/ask`
-    (тема `power_outages`) если TTL (30 мин) истёк.
+    В LIVE обновление также происходит при запросах через `/ask` (тема `power_outages`),
+    если TTL истёк. В DEMO этот POST — способ явной актуализации без фонового сбора.
     """
     from ..power_cache import upsert_outages, get_power_meta
 

@@ -1,0 +1,34 @@
+name: Накопление ЖКХ и погодных прогнозов
+
+on:
+  schedule:
+    - cron: "11,41 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: critical-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Обновить критические данные на Railway
+        env:
+          SIMA_API: ${{ vars.SIMA_API || 'https://nsk-opendata-bot.up.railway.app' }}
+        run: |
+          response="$(curl --fail --silent --show-error \
+            --connect-timeout 30 --max-time 900 \
+            --retry 5 --retry-all-errors --retry-delay 20 \
+            -X POST "${SIMA_API%/}/critical/update")"
+          printf '%s' "$response" | python3 -c '
+            import json, sys
+            data = json.load(sys.stdin)
+            print(json.dumps(data, ensure_ascii=False, indent=2))
+            if not data.get("success"):
+                raise SystemExit("Критическое обновление завершилось с ошибкой")
+          '

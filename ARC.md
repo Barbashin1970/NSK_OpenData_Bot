@@ -103,15 +103,22 @@
 | `/run-tests` | GET (SSE) | Стриминг pytest + health-check данных |
 | `/static/*` | GET | Статические файлы (иконки, фавиконы) |
 
-### Startup Events
+### Startup Events и режимы эксплуатации
 
-Пять событий при запуске сервера:
+Локальная инициализация в обоих режимах: загрузка словаря и ключей, never-overwrite seed Volume, синхронизация версий регламентов, проверка экологического seed и инициализация Task Space.
 
-1. `_load_saved_api_keys` — загружает `.env`, затем `data/api_keys.json`
-2. `_seed_volume_data` — копирует seed-файлы из `config/` → `data/` (регламенты, словарь) если отсутствуют
-3. `_seed_ecology_history` — заглушки ecology за последние 20 дней
-4. `_geocode_metro_stations` — фоновое геокодирование метро через 2GIS (задержка 5 с)
-5. `_start_background_preloader` — запуск `preload_all_async` (15 с) + `periodic_refresh_loop`
+`APP_MODE=LIVE` (по умолчанию) дополнительно запускает существующие операции:
+
+1. `_geocode_metro_stations` — геокодирование метро через 2GIS;
+2. `_preload_medical` — предзагрузка медицины через OSM;
+3. `preload_all_async` и `periodic_refresh_loop` — preload и TTL открытых CSV;
+4. `critical_data_refresh_loop` — активный город каждые 25 минут;
+5. `multi_city_refresh_loop` — все города каждый час;
+6. `pages_dispatch_loop` — Pages dispatch по действующему расписанию.
+
+`APP_MODE=DEMO` не создаёт эти задачи и не обновляет внешние данные при GET. Явные `POST …/update` выполняются тем же единственным процессом. Для регулярного накопления внешний GitHub Actions два раза в час вызывает `/critical/update`; `critical_refresh.py` применяет TTL 30 минут к ЖКХ/экологии и 6 часов к прогнозу, сохраняет выпуски и не оставляет фоновую задачу. Кнопка «Обновить прогнозы» вызывает её с `force=true`. При shutdown asyncio-задачи отменяются, неактивные корни DuckDB закрываются.
+
+`src/cache.py` хранит ограниченный LRU-пул корневых соединений (`DUCKDB_MAX_ROOTS=2`), не вытесняет активные курсоры и задаёт каждому корню `DUCKDB_MEMORY_LIMIT_MB=128`, `DUCKDB_THREADS=1`. Volume и пути к данным не меняются. Разбор и замеры: `docs/RAILWAY-COST-RAZBOR.md`.
 
 ***
 
@@ -172,7 +179,7 @@
 | ET1 | `fetcher.py` | Base | Универсальный HTTP-клиент: retry, timeout, headers |
 | ET2 | `*_fetcher.py` / `*_scraper.py` | Adapters | Предметные адаптеры: экология, ЖКХ (НСК+Омск), камеры, медицина, стройки, транспорт |
 | ET3 | `*_cache.py` | Cache | DuckDB-кеши по доменам: ecology, power, construction, cameras, medical |
-| ET4 | `updater.py` | Scheduler | TTL-шедулер фонового обновления; читает C4; запускает `preload_all_async` + `periodic_refresh_loop` |
+| ET4 | `updater.py` | Scheduler | В LIVE: TTL-шедулер, `preload_all_async`, критический и мультигородской циклы; в DEMO — явные обновления |
 | ET5 | `parser.py` | Transform | CSV-нормализатор: кодировка, разделитель, canonical schema |
 | ET6 | `registry.py` | Registry | Реестр тем: загружает `datasets.yaml`, отдаёт метаданные для health-check |
 
@@ -342,7 +349,9 @@ flowchart TB
 
 ```
 src/
-├── api.py                  # Точка входа FastAPI (GW) + _seed_volume_data()
+├── api.py                  # Точка входа FastAPI (GW) + _seed_volume_data() + lifecycle LIVE/DEMO
+├── runtime.py              # APP_MODE и разрешение автоматического обновления
+├── critical_refresh.py     # Одноразовый сбор ЖКХ + экология + прогноз, TTL и single-writer lock
 ├── routes/                 # Роутеры (GW слой)
 │   ├── data.py             # /ask, /update, opendata
 │   ├── ecology.py          # /ecology/*, /ecology/aqi-exceedances

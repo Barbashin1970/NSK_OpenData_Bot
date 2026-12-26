@@ -211,6 +211,15 @@
       >🎙</button>
     </div>
 
+    <div class="mt-3 flex flex-wrap items-center gap-2">
+      <button id="criticalRefreshBtn" type="button" onclick="refreshCriticalData()"
+        class="px-3 py-1.5 bg-white/15 hover:bg-white/25 text-white text-xs rounded-xl border border-white/20 transition-colors disabled:opacity-50 disabled:cursor-wait"
+        title="Получить свежие данные ЖКХ, экологии и прогноз погоды">
+        ↻ Обновить прогнозы
+      </button>
+      <span id="criticalRefreshStatus" role="status" aria-live="polite" class="hidden text-xs text-blue-100"></span>
+    </div>
+
     <!-- Example chips — сворачиваемый блок подсказок -->
     <div class="mt-3">
       <button id="chipsToggleBtn" onclick="toggleChips()"
@@ -2186,6 +2195,43 @@ window.addEventListener('popstate', function(e) {
 
 // Начальное состояние — чтобы первый «Назад» не уходил со страницы
 history.replaceState({ viewTag: 'home', ts: Date.now() }, '');
+
+async function refreshCriticalData() {
+  const btn = document.getElementById('criticalRefreshBtn');
+  const status = document.getElementById('criticalRefreshStatus');
+  if (!btn || !status || btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = '↻ Обновление…';
+  status.classList.remove('hidden');
+  status.className = 'text-xs text-blue-100';
+  status.textContent = 'Загружаю ЖКХ, экологию и прогноз погоды…';
+  try {
+    const response = await fetch('/critical/update?force=true', {method: 'POST'});
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || 'HTTP ' + response.status);
+    if (data.status === 'already_running') {
+      status.textContent = 'Обновление уже выполняется. Обновите страницу через минуту.';
+    } else if (!data.success) {
+      const failed = Object.entries(data.results || {})
+        .filter(([, result]) => !result.success)
+        .map(([name]) => name === 'power' ? 'ЖКХ' : 'экология/прогноз');
+      throw new Error('Не обновлено: ' + (failed.join(', ') || 'проверьте источники'));
+    } else {
+      const eco = data.results?.ecology || {};
+      const power = data.results?.power || {};
+      status.textContent = 'Готово: ЖКХ — ' + (power.records_loaded || 0) +
+        ' записей, прогноз — ' + (eco.forecast_records_loaded || 0) + ' записей.';
+      const dash = document.getElementById('roleDashboard');
+      if (dash && !dash.classList.contains('hidden')) loadRoleDashboard();
+    }
+  } catch (error) {
+    status.className = 'text-xs text-red-200';
+    status.textContent = error.message || 'Не удалось обновить данные';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '↻ Обновить прогнозы';
+  }
+}
 
 async function updateAndReload(topic) {
   try {
@@ -8913,16 +8959,18 @@ async function _setActiveCity(cityId) {
     // Флаг: экология подгружается для нового города
     window._ecologyLoading = true;
     await loadCityConfig();
-    // Фоновый prefetch экологии — бэкенд уже запустил фоновый поток,
-    // но нам нужно дождаться данных перед рендером дашборда
-    fetch('/ecology/update', { method: 'POST' })
-      .then(() => { window._ecologyLoading = false; })
-      .catch(() => { window._ecologyLoading = false; })
-      .finally(() => {
-        // Перерисовать дашборд когда экология готова
-        const dash = document.getElementById('roleDashboard');
-        if (dash && !dash.classList.contains('hidden')) loadRoleDashboard();
-      });
+    // LIVE сохраняет немедленное обновление; DEMO ждёт явной кнопки или внешнего расписания.
+    if (_cityCfg?.app_mode === 'LIVE') {
+      fetch('/ecology/update', { method: 'POST' })
+        .then(() => { window._ecologyLoading = false; })
+        .catch(() => { window._ecologyLoading = false; })
+        .finally(() => {
+          const dash = document.getElementById('roleDashboard');
+          if (dash && !dash.classList.contains('hidden')) loadRoleDashboard();
+        });
+    } else {
+      window._ecologyLoading = false;
+    }
     // Перезагрузить дашборд сразу (покажет спиннер экологии)
     const dash = document.getElementById('roleDashboard');
     if (dash && !dash.classList.contains('hidden')) loadRoleDashboard();

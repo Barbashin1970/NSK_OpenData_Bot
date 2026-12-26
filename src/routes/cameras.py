@@ -23,7 +23,8 @@ def get_cameras(
     Возвращает список стационарных камер фиксации нарушений ПДД в Новосибирске.
 
     Данные берутся из кеша OSM (Overpass API, тег `highway=speed_camera`).
-    При первом запросе или по истечении TTL (7 дней) кеш обновляется автоматически.
+    В LIVE при первом запросе или по истечении TTL (7 дней) кеш обновляется автоматически.
+    В DEMO читается накопленный кеш; обновление — через `POST /cameras/update`.
 
     ### Поля каждой камеры
 
@@ -44,8 +45,9 @@ def get_cameras(
     """
     from ..cameras_cache import query_cameras, count_cameras, get_cameras_meta, upsert_cameras, is_cameras_stale
     from ..cameras_fetcher import fetch_cameras
+    from ..runtime import automatic_refresh_enabled
 
-    if is_cameras_stale():
+    if automatic_refresh_enabled() and is_cameras_stale():
         fetched = fetch_cameras()
         if fetched:
             upsert_cameras(fetched)
@@ -80,7 +82,7 @@ def post_cameras_update() -> dict:
     Принудительно обновляет данные о стационарных камерах фиксации нарушений ПДД
     из OpenStreetMap через Overpass API.
 
-    TTL: 7 дней. При запросах через `/ask?q=камеры` обновление происходит автоматически.
+    TTL: 7 дней. В LIVE запрос `/ask?q=камеры` обновляет устаревший кэш; в DEMO — только этот POST.
 
     **Источник:** OpenStreetMap, лицензия ODbL (openstreetmap.org/copyright).
     """

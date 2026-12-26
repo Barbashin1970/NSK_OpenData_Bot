@@ -160,7 +160,7 @@ def studio_set_active_city(body: dict):
     except Exception:
         pass
 
-    # Фоновый prefetch экологических данных для нового города
+    # Фоновый prefetch экологических данных для нового города только в LIVE
     def _bg_ecology_prefetch():
         try:
             from ..ecology_cache import is_ecology_stale, upsert_measurements
@@ -170,8 +170,10 @@ def studio_set_active_city(body: dict):
         except Exception:
             pass
 
-    import threading
-    threading.Thread(target=_bg_ecology_prefetch, daemon=True).start()
+    from ..runtime import automatic_refresh_enabled
+    if automatic_refresh_enabled():
+        import threading
+        threading.Thread(target=_bg_ecology_prefetch, daemon=True).start()
 
     return {"ok": True, "city_id": city_id, "city_name": city_name, "profile_file": matched_path.name}
 

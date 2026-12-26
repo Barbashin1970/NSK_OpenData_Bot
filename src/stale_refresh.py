@@ -34,8 +34,11 @@ def refresh_if_stale(
     """Обновить данные ключа, если срок вышел, не держа запрос, когда отвечать уже есть чем.
 
     refresh() возвращает число записанных записей; 0, None или исключение — неудача.
-    Возвращает, что сделано: "fresh" | "running" | "cooldown" | "background" | "sync".
+    Возвращает, что сделано: "disabled" | "fresh" | "running" | "cooldown" | "background" | "sync".
     """
+    from .runtime import automatic_refresh_enabled
+    if not automatic_refresh_enabled():
+        return "disabled"
     if not is_stale():
         return "fresh"
     with _lock:

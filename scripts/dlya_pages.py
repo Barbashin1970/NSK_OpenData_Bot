@@ -53,7 +53,8 @@ UMOLCHANIYA = {"/ask": {"offset": "0", "page_size": str(PAGE_SIZE)}}
 # - игра «Пятнашки» и пользовательские отчёты (МТС, аварийные службы) — просьба 2026-11-17;
 # - плашки «Центр ИИ НГУ» и «Новости ЦИИ НГУ» и панель ЦИИ (в том числе по запросу «что такое
 #   ЦИИ») — просьба 2026-11-18: в демо для мэрии это вне поля внимания мэра.
-OTKLYUCHIT = ("toggleGamePanel", "_showCustomReport", "toggleCiiPanel", "loadNewsPublic", "loadCiiSection")
+# - «Обновить прогнозы» требует живой POST и в статической Pages-копии скрыто.
+OTKLYUCHIT = ("toggleGamePanel", "_showCustomReport", "toggleCiiPanel", "loadNewsPublic", "loadCiiSection", "refreshCriticalData")
 # Адреса, которые в демо намеренно пусты: прослойка отвечает «нет» сразу, без запроса в сеть
 # (без списка отчётов страница не рисует их карточки; данные ЦИИ в демо не снимаются)
 PUSTYE = ("custom-reports", "ciinsu")

@@ -23,7 +23,8 @@ def get_medical(
     """
     Возвращает список больниц и поликлиник Новосибирска из OSM (Overpass API).
 
-    При первом запросе или по истечении TTL (72 часа) кеш обновляется автоматически.
+    В LIVE при первом запросе или по истечении TTL (72 часа) кеш обновляется автоматически.
+    В DEMO читается накопленный кеш; обновление — через `POST /medical/update`.
 
     ### Поля каждого объекта
 
@@ -44,8 +45,9 @@ def get_medical(
     """
     from ..medical_cache import query_medical, count_medical, get_medical_meta, upsert_medical, is_medical_stale
     from ..medical_fetcher import fetch_medical
+    from ..runtime import automatic_refresh_enabled
 
-    if is_medical_stale():
+    if automatic_refresh_enabled() and is_medical_stale():
         fetched = fetch_medical()
         if fetched:
             upsert_medical(fetched)
@@ -80,7 +82,7 @@ def post_medical_update() -> dict:
     Принудительно обновляет данные о больницах и поликлиниках Новосибирска
     из OpenStreetMap через Overpass API.
 
-    TTL: 72 часа. При запросах через `/ask?q=больницы` обновление происходит автоматически.
+    TTL: 72 часа. В LIVE запрос `/ask?q=больницы` обновляет устаревший кэш; в DEMO — только этот POST.
 
     **Источник:** OpenStreetMap, лицензия ODbL (openstreetmap.org/copyright).
     """

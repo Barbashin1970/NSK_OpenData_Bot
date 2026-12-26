@@ -661,24 +661,26 @@ def get_traffic_index_with_weather() -> dict[str, Any]:
         "source": "Аналитическая модель NSK OpenData Bot · Open-Meteo (погода)",
     }
 
-    # Сравнение с Яндекс.Пробками (реальный индекс)
-    try:
-        from .yandex_traffic import fetch_yandex_traffic
-        yt = fetch_yandex_traffic()
-        if yt:
-            result["yandex_traffic"] = yt
-            diff = round(ti.index - yt["level"], 1)
-            result["comparison"] = {
-                "our_index":    ti.index,
-                "yandex_level": yt["level"],
-                "diff":         diff,
-                "diff_label":   (
-                    "совпадает" if abs(diff) < 1.0
-                    else f"наш {'выше' if diff > 0 else 'ниже'} на {abs(diff):.1f}"
-                ),
-                "yandex_hint":  yt.get("hint", ""),
-            }
-    except Exception as e:
-        log.debug("traffic_index: yandex_traffic недоступен: %s", e)
+    # Сравнение с Яндекс.Пробками — только LIVE; DEMO не делает внешних вызовов.
+    from .runtime import automatic_refresh_enabled
+    if automatic_refresh_enabled():
+        try:
+            from .yandex_traffic import fetch_yandex_traffic
+            yt = fetch_yandex_traffic()
+            if yt:
+                result["yandex_traffic"] = yt
+                diff = round(ti.index - yt["level"], 1)
+                result["comparison"] = {
+                    "our_index":    ti.index,
+                    "yandex_level": yt["level"],
+                    "diff":         diff,
+                    "diff_label":   (
+                        "совпадает" if abs(diff) < 1.0
+                        else f"наш {'выше' if diff > 0 else 'ниже'} на {abs(diff):.1f}"
+                    ),
+                    "yandex_hint":  yt.get("hint", ""),
+                }
+        except Exception as e:
+            log.debug("traffic_index: yandex_traffic недоступен: %s", e)
 
     return result
